@@ -1,0 +1,77 @@
+name: Validate and Fix JSON Format
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      sample_size:
+        description: 'Number of JSON files to validate'
+        required: false
+        default: '1000'
+        type: string
+  pull_request:
+    paths:
+      - 'albion_data_dumps/**/formatted/*.json'
+
+concurrency:
+  group: validate-json-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate-and-fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            validate_json_random.py
+            fix_json_format.py
+          sparse-checkout-cone-mode: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Validate generated JSON files
+        id: validate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          SAMPLE_SIZE: ${{ inputs.sample_size || '1000' }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -o pipefail
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --filter=blob:none --depth=1 origin "$BASE_SHA" "$HEAD_SHA"
+            echo "Validating JSON files changed by the pull request..."
+            python validate_json_random.py . --git-changed-from "$BASE_SHA" "$HEAD_SHA" 2>&1 | tee validation_output.txt
+          else
+            echo "Validating a rotating sample of $SAMPLE_SIZE generated JSON files..."
+            python validate_json_random.py . --git-sample "$SAMPLE_SIZE" 2>&1 | tee validation_output.txt
+          fi
+
+      - name: Generate validation report
+        if: always()
+        run: |
+          echo "## JSON Validation Report" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Status**: ${{ steps.validate.outcome }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Details" >> $GITHUB_STEP_SUMMARY
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY
+          if [ -f validation_output.txt ]; then
+            cat validation_output.txt >> $GITHUB_STEP_SUMMARY
+          else
+            echo "Validation did not start or no output was produced." >> $GITHUB_STEP_SUMMARY
+          fi
+          echo "\`\`\`" >> $GITHUB_STEP_SUMMARY

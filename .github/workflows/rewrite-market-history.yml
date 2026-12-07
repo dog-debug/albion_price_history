@@ -1,0 +1,73 @@
+name: Rewrite Market History Git History
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type REWRITE to confirm that remote main history will be rewritten'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  rewrite-history:
+    if: ${{ inputs.confirm == 'REWRITE' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout full repository
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Preserve the latest market data
+        shell: bash
+        run: |
+          set -euo pipefail
+          snapshot_dir="$(mktemp -d)"
+          echo "SNAPSHOT_DIR=$snapshot_dir" >> "$GITHUB_ENV"
+
+          if [ -d albion_data_dumps ]; then
+            cp -a albion_data_dumps "$snapshot_dir/albion_data_dumps"
+          fi
+
+      - name: Install git-filter-repo
+        run: pip install --user git-filter-repo
+
+      - name: Remove market dump history
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+          git filter-repo \
+            --invert-paths \
+            --path albion_data_dumps/ \
+            --path data/ \
+            --force
+
+      - name: Restore the latest market data snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf albion_data_dumps data
+          mkdir -p albion_data_dumps
+          if [ -d "$SNAPSHOT_DIR/albion_data_dumps" ]; then
+            cp -a "$SNAPSHOT_DIR/albion_data_dumps/." albion_data_dumps/
+          fi
+
+      - name: Commit and force-push rewritten main branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git remote add origin "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
+          git add --all
+          if git diff --cached --quiet; then
+            echo "The latest market dump snapshot is unchanged"
+          else
+            git commit -m "chore: restore latest market dump snapshot after history rewrite"
+          fi
+          git push origin HEAD:main --force
