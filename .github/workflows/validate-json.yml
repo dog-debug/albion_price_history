@@ -1,11 +1,9 @@
 name: Validate and Fix JSON Format
 
 on:
-  schedule:
-    - cron: '0 2 * * *'
   workflow_dispatch:
     inputs:
-      sample_size:
+      reset_processed:
         description: 'Number of JSON files to validate'
         required: false
         default: '1000'
