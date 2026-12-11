@@ -1,4 +1,4 @@
-﻿name: Market History Update
+name: Market History Update
 
 on:
   workflow_dispatch:
@@ -21,7 +21,13 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix:
-        server: [europe, east, west]
+        include:
+          - server: europe
+            push_batch_size: 1000
+          - server: east
+            push_batch_size: 1000
+          - server: west
+            push_batch_size: 250
 
     permissions:
       contents: write
@@ -68,28 +74,70 @@ jobs:
 
       - name: Push ${{ matrix.server }} market history
         run: |
+          set -euo pipefail
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
-          git add --all -- albion_data_dumps/${{ matrix.server }}/formatted
-          if git diff --cached --quiet; then
+          git config --local http.version HTTP/1.1
+          git config --local http.postBuffer 524288000
+
+          formatted_dir="albion_data_dumps/${{ matrix.server }}/formatted"
+          processed_file="$formatted_dir/.processed.txt"
+          mapfile -d '' changed_files < <(
+            git ls-files -m -o -d --exclude-standard -z -- "$formatted_dir" |
+              while IFS= read -r -d '' path; do
+                if [ "$path" != "$processed_file" ]; then
+                  printf '%s\0' "$path"
+                fi
+              done
+          )
+
+          if [ "${#changed_files[@]}" -eq 0 ] &&
+             [ -z "$(git status --short -- "$processed_file")" ]; then
             echo "No ${{ matrix.server }} market history changes to push"
-          else
-            git commit -m "chore: update ${{ matrix.server }} market history data"
-            for attempt in 1 2 3; do
+            exit 0
+          fi
+
+          push_commit() {
+            local description="$1"
+            local attempt
+
+            for attempt in 1 2 3 4 5; do
               if git push origin HEAD:${GITHUB_REF_NAME}; then
-                echo "Pushed ${{ matrix.server }} market history on attempt $attempt"
-                exit 0
+                echo "Pushed $description on attempt $attempt"
+                return 0
               fi
 
-              if [ "$attempt" -eq 3 ]; then
-                echo "Failed to push ${{ matrix.server }} market history after 3 attempts"
-                exit 1
-              fi
-
-              echo "Push conflict; rebasing ${{ matrix.server }} update and retrying"
+              echo "Push failed for $description; refreshing main and retrying"
               git fetch origin "${GITHUB_REF_NAME}"
               git rebase "origin/${GITHUB_REF_NAME}"
+              sleep $((attempt * 10))
             done
+
+            echo "::error::Failed to push $description after 5 attempts"
+            return 1
+          }
+
+          batch_size=${{ matrix.push_batch_size }}
+          total=${#changed_files[@]}
+          offset=0
+          batch_number=0
+          while [ "$offset" -lt "$total" ]; do
+            batch_number=$((batch_number + 1))
+            end=$((offset + batch_size))
+            if [ "$end" -gt "$total" ]; then
+              end=$total
+            fi
+
+            git add -- "${changed_files[@]:offset:end-offset}"
+            git commit -m "chore: update ${{ matrix.server }} market history data (batch $batch_number)"
+            push_commit "${{ matrix.server }} data batch $batch_number"
+            offset=$end
+          done
+
+          git add -- "$processed_file"
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: mark ${{ matrix.server }} market history batch complete"
+            push_commit "${{ matrix.server }} processed state"
           fi
 
       - name: Summary
@@ -98,5 +146,6 @@ jobs:
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "**Mode:** all servers" >> "$GITHUB_STEP_SUMMARY"
           echo "**Files per server:** 5" >> "$GITHUB_STEP_SUMMARY"
-          echo "**Trigger:** scheduled and manual" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Push batch size:** ${{ matrix.push_batch_size }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "**Trigger:** manual" >> "$GITHUB_STEP_SUMMARY"
           echo "**Timestamp:** $(date)" >> "$GITHUB_STEP_SUMMARY"
