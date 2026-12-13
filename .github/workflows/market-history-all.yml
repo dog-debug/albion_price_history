@@ -66,9 +66,29 @@ jobs:
           ALBION_DOWNLOAD_TIMEOUT_SECONDS: '120'
           ALBION_MAX_JSON_FILE_BYTES: '99000000'
         run: |
+          set -euo pipefail
+          git config --local http.version HTTP/1.1
+
+          sync_main_with_retry() {
+            local attempt
+            for attempt in 1 2 3 4 5; do
+              if git fetch origin main --prune --no-tags --force &&
+                 git merge --ff-only origin/main; then
+                echo "Synced with origin/main on attempt $attempt"
+                return 0
+              fi
+
+              echo "Sync with origin/main failed on attempt $attempt; retrying"
+              git merge --abort || true
+              sleep $((attempt * 10))
+            done
+
+            echo "::error::Failed to sync with origin/main after 5 attempts"
+            return 1
+          }
+
           git sparse-checkout set albion_data_extractor albion_data_dumps/${{ matrix.server }}/formatted
-          git fetch origin main --prune --no-tags --force
-          git merge --ff-only origin/main
+          sync_main_with_retry
           python albion_data_extractor/ci_processor.py
           rm -rf albion_data_dumps/${{ matrix.server }}/raw albion_data_dumps/${{ matrix.server }}/extracted
 
